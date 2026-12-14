@@ -218,8 +218,16 @@ def check_password() -> bool:
 
     with st.container(border=True):
         st.markdown("### Entrar no painel")
-        senha_digitada = st.text_input("Senha de acesso", type="password", placeholder="Digite sua senha")
-        if st.button("Entrar", type="primary"):
+        with st.form("login_form", clear_on_submit=False):
+            senha_digitada = st.text_input(
+                "Senha de acesso",
+                type="password",
+                placeholder="Digite sua senha",
+                key="login_password_input",
+            )
+            submitted = st.form_submit_button("Entrar", type="primary")
+
+        if submitted:
             if senha_digitada == str(configured_password):
                 st.session_state["authenticated"] = True
                 ensure_state_keys()
@@ -227,8 +235,7 @@ def check_password() -> bool:
             else:
                 st.error("Senha incorreta. Tente novamente.")
     return False
-
-
+    
 if not check_password():
     st.stop()
 
