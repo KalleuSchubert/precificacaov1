@@ -163,11 +163,13 @@ DEFAULTS = {
     "comp": 20.0,
     "larg": 14.0,
     "alt": 6.0,
+    "ml_full_ativo": False,
+    "ml_full_transporte": 0.0,
+    "ml_full_mensal": 0.0,
     "manual_ml_prem": 0.0,
     "manual_ml_clas": 0.0,
     "manual_shopee": 0.0,
     "manual_tiktok": 0.0,
-    "manual_shein": 0.0,
     "manual_amazon": 0.0,
 }
 
@@ -176,7 +178,6 @@ MANUAL_KEYS = [
     "manual_ml_clas",
     "manual_shopee",
     "manual_tiktok",
-    "manual_shein",
     "manual_amazon",
 ]
 
@@ -218,8 +219,16 @@ def check_password() -> bool:
 
     with st.container(border=True):
         st.markdown("### Entrar no painel")
-        senha_digitada = st.text_input("Senha de acesso", type="password", placeholder="Digite sua senha")
-        if st.button("Entrar", type="primary"):
+        with st.form("login_form", clear_on_submit=False):
+            senha_digitada = st.text_input(
+                "Senha de acesso",
+                type="password",
+                placeholder="Digite sua senha",
+                key="login_password_input",
+            )
+            submitted = st.form_submit_button("Entrar", type="primary")
+
+        if submitted:
             if senha_digitada == str(configured_password):
                 st.session_state["authenticated"] = True
                 ensure_state_keys()
@@ -241,11 +250,11 @@ SHEET_COLUMNS = [
     "id", "data_hora", "produto", "sku", "custo_base", "imposto_pct",
     "adicional_imposto_pct", "margem_objetivo_pct", "peso_fisico",
     "comprimento", "largura", "altura",
+    "ml_full_ativo", "ml_full_transporte", "ml_full_mensal",
     "preco_ml_premium", "margem_ml_premium",
     "preco_ml_classico", "margem_ml_classico",
     "preco_shopee", "margem_shopee",
     "preco_tiktok", "margem_tiktok",
-    "preco_shein", "margem_shein",
     "preco_amazon", "margem_amazon",
     "config_json",
 ]
@@ -294,7 +303,14 @@ def save_simulation_to_cloud(row_dict) -> tuple[bool, str | None]:
     ws, err = get_gsheet_worksheet()
     if ws is not None:
         try:
-            ws.append_row([row_dict.get(col, "") for col in SHEET_COLUMNS])
+            header = ws.row_values(1)
+            if header != SHEET_COLUMNS:
+                # Garante que novas colunas existam caso a planilha seja antiga
+                for col in SHEET_COLUMNS:
+                    if col not in header:
+                        header.append(col)
+                ws.update("A1", [header])
+            ws.append_row([row_dict.get(col, "") for col in header])
             return True, None
         except Exception as e:
             st.session_state.setdefault("local_history", []).insert(0, row_dict)
@@ -360,18 +376,6 @@ def get_tiktok_fees(price_estimate: float) -> tuple[float, float, float]:
     return 0.06, 6.00, 0.06
 
 
-def get_shein_shipping(peso_computado: float) -> float:
-    if peso_computado <= 0.3:
-        return 4.00
-    elif peso_computado <= 0.5:
-        return 5.50
-    elif peso_computado <= 1.0:
-        return 7.50
-    elif peso_computado <= 2.0:
-        return 10.50
-    return 15.00
-
-
 def get_amazon_shipping(price_estimate: float, peso_amazon: float, modalidade: str, regiao: str) -> float:
     if modalidade == "FBM — Envio Próprio":
         return 0.0
@@ -415,6 +419,7 @@ def solve_channel_pricing(
     outras_taxas_pct: float,
     taxa_fixa_reais: float,
     frete_reais: float,
+    custos_extras_fixos: float = 0.0,
     preco_manual: float | None = None,
     teto_comissao: float | None = None,
     minimo_comissao: float = 0.0,
@@ -449,7 +454,7 @@ def solve_channel_pricing(
 
         total_deducoes = (
             custo_produto + imposto_val + comissao_val + ads_val
-            + afiliados_val + outras_val + taxa_fixa_val + frete_val
+            + afiliados_val + outras_val + taxa_fixa_val + frete_val + custos_extras_fixos
         )
         lucro = preco_liquido_cliente - total_deducoes
         margem_real = (lucro / preco_liquido_cliente * 100.0) if preco_liquido_cliente > 0 else 0.0
@@ -466,6 +471,7 @@ def solve_channel_pricing(
             "outras_taxas": round(outras_val, 2),
             "taxa_fixa": round(taxa_fixa_val, 2),
             "frete": round(frete_val, 2),
+            "extras_fixos": round(custos_extras_fixos, 2),
             "inviavel": False,
         }
 
@@ -473,7 +479,8 @@ def solve_channel_pricing(
         return {
             "preco_venda": 0.0, "preco_cliente": 0.0, "lucro": 0.0, "margem": 0.0,
             "imposto": 0.0, "comissao": 0.0, "ads": 0.0, "afiliados": 0.0,
-            "outras_taxas": 0.0, "taxa_fixa": 0.0, "frete": 0.0, "inviavel": False,
+            "outras_taxas": 0.0, "taxa_fixa": 0.0, "frete": 0.0, "extras_fixos": 0.0,
+            "inviavel": False,
         }
 
     divisor = 1.0 - (soma_pct_variavel + (margem_alvo_pct / 100.0))
@@ -481,19 +488,21 @@ def solve_channel_pricing(
         return {
             "preco_venda": 0.0, "preco_cliente": 0.0, "lucro": 0.0, "margem": 0.0,
             "imposto": 0.0, "comissao": 0.0, "ads": 0.0, "afiliados": 0.0,
-            "outras_taxas": 0.0, "taxa_fixa": 0.0, "frete": 0.0, "inviavel": True,
+            "outras_taxas": 0.0, "taxa_fixa": 0.0, "frete": 0.0, "extras_fixos": 0.0,
+            "inviavel": True,
         }
 
-    preco_estimado = (custo_produto + taxa_fixa_reais + frete_reais) / divisor
+    custos_fixos_totais = custo_produto + taxa_fixa_reais + frete_reais + custos_extras_fixos
+    preco_estimado = custos_fixos_totais / divisor
     for _ in range(4):
         if is_tiktok:
             c_pct, t_fixa, f_pct = get_tiktok_fees(preco_estimado)
             div_tt = 1.0 - ((imposto_efetivo_pct + c_pct * 100 + f_pct * 100 + ads_pct + afiliados_pct + margem_alvo_pct) / 100.0)
             if div_tt <= 0.02:
                 break
-            preco_estimado = (custo_produto + t_fixa) / div_tt
+            preco_estimado = (custo_produto + t_fixa + custos_extras_fixos) / div_tt
         else:
-            preco_estimado = (custo_produto + taxa_fixa_reais + frete_reais) / divisor
+            preco_estimado = custos_fixos_totais / divisor
 
     fator_desconto = max(0.1, 1.0 - (desconto_pct / 100.0))
     preco_anunciado = preco_estimado / fator_desconto
@@ -509,6 +518,7 @@ def solve_channel_pricing(
         outras_taxas_pct=outras_taxas_pct,
         taxa_fixa_reais=taxa_fixa_reais,
         frete_reais=frete_reais,
+        custos_extras_fixos=custos_extras_fixos,
         preco_manual=round(preco_anunciado, 2),
         teto_comissao=teto_comissao,
         minimo_comissao=minimo_comissao,
@@ -519,31 +529,35 @@ def solve_channel_pricing(
 def generate_excel_bytes(history_records: list) -> bytes:
     output = io.BytesIO()
     if not history_records:
-        df = pd.DataFrame(columns=["Produto", "SKU", "Custo Base", "ML Premium", "ML Clássico", "Shopee", "TikTok", "Shein", "Amazon"])
+        df = pd.DataFrame(columns=["Produto", "SKU", "Custo Base", "Full ML (R$)", "ML Premium", "ML Clássico", "Shopee", "TikTok", "Amazon"])
     else:
-        rows = [
-            {
-                "Data/Hora": r.get("data_hora", ""),
-                "Produto": r.get("produto", ""),
-                "SKU": r.get("sku", ""),
-                "Custo Base (R$)": float(r.get("custo_base", 0) or 0),
-                "Imposto (%)": float(r.get("imposto_pct", 0) or 0),
-                "Margem Alvo (%)": float(r.get("margem_objetivo_pct", 0) or 0),
-                "ML Premium (R$)": float(r.get("preco_ml_premium", 0) or 0),
-                "Margem ML Prem (%)": float(r.get("margem_ml_premium", 0) or 0),
-                "ML Clássico (R$)": float(r.get("preco_ml_classico", 0) or 0),
-                "Margem ML Clás (%)": float(r.get("margem_ml_classico", 0) or 0),
-                "Shopee (R$)": float(r.get("preco_shopee", 0) or 0),
-                "Margem Shopee (%)": float(r.get("margem_shopee", 0) or 0),
-                "TikTok Shop (R$)": float(r.get("preco_tiktok", 0) or 0),
-                "Margem TikTok (%)": float(r.get("margem_tiktok", 0) or 0),
-                "Shein (R$)": float(r.get("preco_shein", 0) or 0),
-                "Margem Shein (%)": float(r.get("margem_shein", 0) or 0),
-                "Amazon (R$)": float(r.get("preco_amazon", 0) or 0),
-                "Margem Amazon (%)": float(r.get("margem_amazon", 0) or 0),
-            }
-            for r in history_records
-        ]
+        rows = []
+        for r in history_records:
+            full_total = float(r.get("ml_full_transporte", 0) or 0) + float(r.get("ml_full_mensal", 0) or 0)
+            rows.append(
+                {
+                    "Data/Hora": r.get("data_hora", ""),
+                    "Produto": r.get("produto", ""),
+                    "SKU": r.get("sku", ""),
+                    "Custo Base (R$)": float(r.get("custo_base", 0) or 0),
+                    "Imposto (%)": float(r.get("imposto_pct", 0) or 0),
+                    "Margem Alvo (%)": float(r.get("margem_objetivo_pct", 0) or 0),
+                    "Full Ativo": "Sim" if str(r.get("ml_full_ativo", "")).lower() in ("true", "1", "sim") else "Não",
+                    "Full Transporte (R$)": float(r.get("ml_full_transporte", 0) or 0),
+                    "Full Mensal/Armaz. (R$)": float(r.get("ml_full_mensal", 0) or 0),
+                    "Full Total/Unid (R$)": full_total,
+                    "ML Premium (R$)": float(r.get("preco_ml_premium", 0) or 0),
+                    "Margem ML Prem (%)": float(r.get("margem_ml_premium", 0) or 0),
+                    "ML Clássico (R$)": float(r.get("preco_ml_classico", 0) or 0),
+                    "Margem ML Clás (%)": float(r.get("margem_ml_classico", 0) or 0),
+                    "Shopee (R$)": float(r.get("preco_shopee", 0) or 0),
+                    "Margem Shopee (%)": float(r.get("margem_shopee", 0) or 0),
+                    "TikTok Shop (R$)": float(r.get("preco_tiktok", 0) or 0),
+                    "Margem TikTok (%)": float(r.get("margem_tiktok", 0) or 0),
+                    "Amazon (R$)": float(r.get("preco_amazon", 0) or 0),
+                    "Margem Amazon (%)": float(r.get("margem_amazon", 0) or 0),
+                }
+            )
         df = pd.DataFrame(rows)
 
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
@@ -565,7 +579,7 @@ st.markdown(
     <div class="top-banner">
         <div>
             <h1>Calculadora de Preços</h1>
-            <p>Calcule sua margem real no Mercado Livre, Shopee, TikTok Shop, Shein e Amazon.</p>
+            <p>Calcule sua margem real no Mercado Livre (com custos Full), Shopee, TikTok Shop e Amazon.</p>
         </div>
         <div class="banner-badge">
             📊 Comparar taxas e frete &nbsp;|&nbsp; {ws_status}
@@ -619,7 +633,7 @@ with st.container(border=True):
 # ==============================================================================
 with st.container(border=True):
     st.markdown("### 🛍️ Peso e Dimensões")
-    st.caption("Usado pelo Mercado Livre, Shein e Amazon — cada um com a sua tabela. Shopee e TikTok não usam peso.")
+    st.caption("Usado pelo Mercado Livre e Amazon — cada um com a sua tabela. Shopee e TikTok não usam peso.")
 
     p1, p2, p3, p4 = st.columns(4)
     with p1:
@@ -638,17 +652,18 @@ with st.container(border=True):
 
     st.markdown(
         f"Peso cúbico (C × L × A ÷ 6.000): **{peso_cubico:.3f} kg** &nbsp;&nbsp;|&nbsp;&nbsp; "
-        f"Peso computado (ML e Shein): <span class='weight-tag'>{tipo_peso}</span> **{peso_computado:.3f} kg** &nbsp;&nbsp;|&nbsp;&nbsp; "
+        f"Peso computado (ML): <span class='weight-tag'>{tipo_peso}</span> **{peso_computado:.3f} kg** &nbsp;&nbsp;|&nbsp;&nbsp; "
         f"Peso cobrado pela Amazon (+20 g): <span style='color:#0066CC; font-weight:700;'>{peso_amazon:.3f} kg</span>",
         unsafe_allow_html=True,
     )
 
 # ==============================================================================
-# REGRAS DOS MARKETPLACES
+# REGRAS DOS MARKETPLACES (4 CANAIS: MERCADO LIVRE + FULL, SHOPEE, TIKTOK, AMAZON)
 # ==============================================================================
 with st.expander("🔽 Regras dos marketplaces", expanded=True):
-    m1, m2, m3 = st.columns(3)
+    m1, m2 = st.columns(2)
 
+    # --- MERCADO LIVRE (COM OPÇÃO FULL) ---
     with m1:
         with st.container(border=True):
             st.markdown("#### 🤝 Regras Mercado Livre")
@@ -668,6 +683,40 @@ with st.expander("🔽 Regras dos marketplaces", expanded=True):
                 ml_frete = st.number_input("Frete Vendedor (R$)", value=float(ml_frete_std), min_value=0.0, step=0.50, format="%.2f")
 
             st.divider()
+            st.markdown("**⚡ Operação Mercado Envios FULL**")
+            ml_full_ativo = st.checkbox(
+                "Incluir custos do FULL (Transporte + Custos Mensais)",
+                key="ml_full_ativo",
+                help="Soma o envio até o centro de distribuição Full e o rateio mensal de armazenagem/operação por unidade.",
+            )
+            if ml_full_ativo:
+                full_c1, full_c2 = st.columns(2)
+                with full_c1:
+                    ml_full_transporte = st.number_input(
+                        "Transporte / Envio p/ Full (R$/unid.)",
+                        min_value=0.0,
+                        step=0.10,
+                        format="%.2f",
+                        key="ml_full_transporte",
+                        help="Custo unitário de envio/coleta da mercadoria até o CD do Mercado Livre Full.",
+                    )
+                with full_c2:
+                    ml_full_mensal = st.number_input(
+                        "Custos Mensais / Armaz. Full (R$/unid.)",
+                        min_value=0.0,
+                        step=0.10,
+                        format="%.2f",
+                        key="ml_full_mensal",
+                        help="Rateio mensal por unidade (armazenagem, estoque antigo, embalagem/insumos Full).",
+                    )
+                custo_total_full = ml_full_transporte + ml_full_mensal
+                st.caption(f"Custo total do FULL considerado por unidade: **R$ {custo_total_full:,.2f}**")
+            else:
+                ml_full_transporte = 0.0
+                ml_full_mensal = 0.0
+                custo_total_full = 0.0
+
+            st.divider()
             ml_ads = st.slider("Custo Marketing / Ads (%) — ML", 0.0, 40.0, 10.7, 0.1)
             if ml_ads > 0:
                 st.markdown(f"<span class='badge-roas'>🔥 ROAS {100/ml_ads:.1f}</span>", unsafe_allow_html=True)
@@ -678,6 +727,7 @@ with st.expander("🔽 Regras dos marketplaces", expanded=True):
             with ml_d2:
                 ml_afil = st.number_input("Afiliados (%) ML", value=0.0, min_value=0.0, max_value=50.0, step=0.5)
 
+    # --- SHOPEE ---
     with m2:
         with st.container(border=True):
             st.markdown("#### 🛍️ Regras Shopee")
@@ -704,6 +754,9 @@ with st.expander("🔽 Regras dos marketplaces", expanded=True):
             with sh_d2:
                 sh_afil = st.number_input("Afiliados (%) Shopee", value=0.0, min_value=0.0, max_value=50.0, step=0.5)
 
+    m3, m4 = st.columns(2)
+
+    # --- TIKTOK SHOP ---
     with m3:
         with st.container(border=True):
             st.markdown("#### 🎵 Regras TikTok Shop")
@@ -734,30 +787,8 @@ with st.expander("🔽 Regras dos marketplaces", expanded=True):
             with tt_d2:
                 tt_afil = st.number_input("Afiliados (%) TikTok", value=0.0, min_value=0.0, max_value=50.0, step=0.5)
 
-    m4, m5 = st.columns(2)
-
+    # --- AMAZON ---
     with m4:
-        with st.container(border=True):
-            st.markdown("#### 👕 Regras Shein")
-            shein_c1, shein_c2 = st.columns(2)
-            with shein_c1:
-                shein_comissao = st.number_input("Comissão Shein (%)", value=20.0, min_value=0.0, max_value=50.0, step=0.5)
-            with shein_c2:
-                shein_frete_std = get_shein_shipping(peso_computado)
-                shein_frete = st.number_input("Frete Vendedor (R$) — Shein", value=float(shein_frete_std), min_value=0.0, step=0.50, format="%.2f")
-
-            st.divider()
-            shein_ads = st.slider("Custo Marketing / Ads (%) — Shein", 0.0, 40.0, 0.0, 0.1)
-            if shein_ads > 0:
-                st.markdown(f"<span class='badge-roas'>🔥 ROAS {100/shein_ads:.1f}</span>", unsafe_allow_html=True)
-
-            shein_d1, shein_d2 = st.columns(2)
-            with shein_d1:
-                shein_desc = st.number_input("Desconto (%) Shein", value=0.0, min_value=0.0, max_value=90.0, step=1.0)
-            with shein_d2:
-                shein_afil = st.number_input("Afiliados (%) Shein", value=0.0, min_value=0.0, max_value=50.0, step=0.5)
-
-    with m5:
         with st.container(border=True):
             st.markdown("#### 📦 Regras Amazon")
             AMZ_CATEGORIAS = {
@@ -804,34 +835,31 @@ for mk in MANUAL_KEYS:
 res_ml_prem = solve_channel_pricing(
     custo_base, imposto_efetivo, margem_obj, ml_comissao_prem, ml_ads, ml_desc, ml_afil, 0.0,
     ml_taxa_fixa, ml_frete,
-    st.session_state.get("manual_ml_prem", 0.0) if st.session_state.get("manual_ml_prem", 0.0) > 0 else None,
+    custos_extras_fixos=custo_total_full,
+    preco_manual=st.session_state.get("manual_ml_prem", 0.0) if st.session_state.get("manual_ml_prem", 0.0) > 0 else None,
 )
 res_ml_clas = solve_channel_pricing(
     custo_base, imposto_efetivo, margem_obj, ml_comissao_clas, ml_ads, ml_desc, ml_afil, 0.0,
     ml_taxa_fixa, ml_frete,
-    st.session_state.get("manual_ml_clas", 0.0) if st.session_state.get("manual_ml_clas", 0.0) > 0 else None,
+    custos_extras_fixos=custo_total_full,
+    preco_manual=st.session_state.get("manual_ml_clas", 0.0) if st.session_state.get("manual_ml_clas", 0.0) > 0 else None,
 )
 res_shopee = solve_channel_pricing(
     custo_base, imposto_efetivo, margem_obj, sh_comissao, sh_ads, sh_desc, sh_afil,
     sh_antecipa + (2.5 if sh_eventos else 0.0), sh_taxa_fixa, 0.0,
-    st.session_state.get("manual_shopee", 0.0) if st.session_state.get("manual_shopee", 0.0) > 0 else None,
+    preco_manual=st.session_state.get("manual_shopee", 0.0) if st.session_state.get("manual_shopee", 0.0) > 0 else None,
     teto_comissao=sh_teto,
 )
 res_tiktok = solve_channel_pricing(
     custo_base, imposto_efetivo, margem_obj, tt_com_man if tt_usar_manual else 6.0,
     tt_ads, tt_desc, tt_afil, 0.0, tt_fix_man if tt_usar_manual else 6.0, 0.0,
-    st.session_state.get("manual_tiktok", 0.0) if st.session_state.get("manual_tiktok", 0.0) > 0 else None,
+    preco_manual=st.session_state.get("manual_tiktok", 0.0) if st.session_state.get("manual_tiktok", 0.0) > 0 else None,
     is_tiktok=not tt_usar_manual,
-)
-res_shein = solve_channel_pricing(
-    custo_base, imposto_efetivo, margem_obj, shein_comissao, shein_ads, shein_desc, shein_afil, 0.0,
-    0.0, shein_frete,
-    st.session_state.get("manual_shein", 0.0) if st.session_state.get("manual_shein", 0.0) > 0 else None,
 )
 res_amazon = solve_channel_pricing(
     custo_base, imposto_efetivo, margem_obj, amz_comissao_base, amz_ads, amz_desc, 0.0,
     (2.5 if amz_mais_vantagens else 0.0) + (1.5 if amz_vantagens else 0.0), 0.0, amz_frete,
-    st.session_state.get("manual_amazon", 0.0) if st.session_state.get("manual_amazon", 0.0) > 0 else None,
+    preco_manual=st.session_state.get("manual_amazon", 0.0) if st.session_state.get("manual_amazon", 0.0) > 0 else None,
     minimo_comissao=1.00,
 )
 
@@ -843,22 +871,21 @@ st.caption("Compare os ganhos reais em cada plataforma ou digite em **Editar Pre
 
 canais_visiveis = st.multiselect(
     "COMPARAR CANAIS:",
-    ["ML Premium", "ML Clássico", "Shopee", "TikTok Shop", "Shein", "Amazon"],
-    default=["ML Premium", "ML Clássico", "Shopee", "TikTok Shop", "Shein", "Amazon"],
+    ["ML Premium", "ML Clássico", "Shopee", "TikTok Shop", "Amazon"],
+    default=["ML Premium", "ML Clássico", "Shopee", "TikTok Shop", "Amazon"],
 )
 
 cards_config = [
-    ("ML Premium", "⚡ ML Premium", res_ml_prem, "manual_ml_prem"),
-    ("ML Clássico", "📦 ML Clássico", res_ml_clas, "manual_ml_clas"),
-    ("Shopee", "🛍️ Shopee", res_shopee, "manual_shopee"),
-    ("TikTok Shop", "🎵 TikTok Shop", res_tiktok, "manual_tiktok"),
-    ("Shein", "👕 Shein", res_shein, "manual_shein"),
-    ("Amazon", "📦 Amazon", res_amazon, "manual_amazon"),
+    ("ML Premium", "⚡ ML Premium" + (" (FULL)" if ml_full_ativo else ""), res_ml_prem, "manual_ml_prem", True),
+    ("ML Clássico", "📦 ML Clássico" + (" (FULL)" if ml_full_ativo else ""), res_ml_clas, "manual_ml_clas", True),
+    ("Shopee", "🛍️ Shopee", res_shopee, "manual_shopee", False),
+    ("TikTok Shop", "🎵 TikTok Shop", res_tiktok, "manual_tiktok", False),
+    ("Amazon", "📦 Amazon", res_amazon, "manual_amazon", False),
 ]
 active_cards = [c for c in cards_config if c[0] in canais_visiveis]
 
 
-def render_result_card(col, badge_title, res, manual_key):
+def render_result_card(col, badge_title, res, manual_key, is_ml_card: bool):
     with col:
         with st.container(border=True):
             st.markdown(f"<span class='mkt-pill'>{badge_title}</span>", unsafe_allow_html=True)
@@ -890,6 +917,11 @@ def render_result_card(col, badge_title, res, manual_key):
                 detalhes.append(("Taxa Fixa por Item", f"-R$ {res['taxa_fixa']:,.2f}"))
             if res["frete"] > 0:
                 detalhes.append(("Frete / Logística", f"-R$ {res['frete']:,.2f}"))
+            if is_ml_card and ml_full_ativo:
+                if ml_full_transporte > 0:
+                    detalhes.append(("Full — Transporte Envio", f"-R$ {ml_full_transporte:,.2f}"))
+                if ml_full_mensal > 0:
+                    detalhes.append(("Full — Custos Mensais/Armaz.", f"-R$ {ml_full_mensal:,.2f}"))
             if res["ads"] > 0:
                 detalhes.append(("Marketing / Ads", f"-R$ {res['ads']:,.2f}"))
             if res["afiliados"] > 0:
@@ -906,7 +938,7 @@ def render_result_card(col, badge_title, res, manual_key):
 for i in range(0, len(active_cards), 3):
     cols = st.columns(3)
     for j, card in enumerate(active_cards[i:i + 3]):
-        render_result_card(cols[j], card[1], card[2], card[3])
+        render_result_card(cols[j], card[1], card[2], card[3], card[4])
 
 # ==============================================================================
 # SALVAR E NOVA SIMULAÇÃO
@@ -932,6 +964,9 @@ with b_col2:
                 "comp": comp,
                 "larg": larg,
                 "alt": alt,
+                "ml_full_ativo": ml_full_ativo,
+                "ml_full_transporte": ml_full_transporte,
+                "ml_full_mensal": ml_full_mensal,
             }
             nova_linha = {
                 "id": sim_id,
@@ -946,6 +981,9 @@ with b_col2:
                 "comprimento": comp,
                 "largura": larg,
                 "altura": alt,
+                "ml_full_ativo": "Sim" if ml_full_ativo else "Não",
+                "ml_full_transporte": round(ml_full_transporte, 2),
+                "ml_full_mensal": round(ml_full_mensal, 2),
                 "preco_ml_premium": res_ml_prem["preco_venda"],
                 "margem_ml_premium": res_ml_prem["margem"],
                 "preco_ml_classico": res_ml_clas["preco_venda"],
@@ -954,8 +992,6 @@ with b_col2:
                 "margem_shopee": res_shopee["margem"],
                 "preco_tiktok": res_tiktok["preco_venda"],
                 "margem_tiktok": res_tiktok["margem"],
-                "preco_shein": res_shein["preco_venda"],
-                "margem_shein": res_shein["margem"],
                 "preco_amazon": res_amazon["preco_venda"],
                 "margem_amazon": res_amazon["margem"],
                 "config_json": json.dumps(config_snapshot, ensure_ascii=False),
@@ -1051,30 +1087,54 @@ with st.container(border=True):
     if not filtered:
         st.info("Nenhuma simulação salva ainda.")
     else:
-        h_cols = st.columns([2.2, 1, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1])
-        headers = ["PRODUTO", "CUSTO", "PREMIUM", "CLÁSSICO", "SHOPEE", "TIKTOK", "SHEIN", "AMAZON", "AÇÕES"]
+        h_cols = st.columns([2.3, 1.1, 1.3, 1.3, 1.3, 1.3, 1.3, 1.0])
+        headers = ["PRODUTO", "CUSTO", "PREMIUM", "CLÁSSICO", "SHOPEE", "TIKTOK", "AMAZON", "AÇÕES"]
         for col, h_text in zip(h_cols, headers):
             col.markdown(f"<span style='font-size:11px; font-weight:700; color:#666;'>{h_text}</span>", unsafe_allow_html=True)
 
         for idx, item in enumerate(filtered):
-            r_cols = st.columns([2.2, 1, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1])
+            r_cols = st.columns([2.3, 1.1, 1.3, 1.3, 1.3, 1.3, 1.3, 1.0])
+            full_flag = str(item.get("ml_full_ativo", "")).lower() in ("true", "1", "sim")
+            full_tag = " <span class='weight-tag'>FULL</span>" if full_flag else ""
             with r_cols[0]:
-                st.markdown(f"**{item.get('produto', '')}**<br><span style='font-size:12px; color:#666;'>SKU: {item.get('sku', '-')}</span>", unsafe_allow_html=True)
+                st.markdown(
+                    f"**{item.get('produto', '')}**{full_tag}<br>"
+                    f"<span style='font-size:12px; color:#666;'>SKU: {item.get('sku', '-')}</span>",
+                    unsafe_allow_html=True,
+                )
             with r_cols[1]:
                 st.markdown(f"R$ {float(item.get('custo_base', 0) or 0):,.2f}")
             with r_cols[2]:
-                st.markdown(f"<span style='color:#0F7B3E; font-weight:700;'>🏆 R$ {float(item.get('preco_ml_premium', 0) or 0):,.2f}</span><br><span style='font-size:11px; color:#666;'>Margem {item.get('margem_ml_premium', 0)}%</span>", unsafe_allow_html=True)
+                st.markdown(
+                    f"<span style='color:#0F7B3E; font-weight:700;'>🏆 R$ {float(item.get('preco_ml_premium', 0) or 0):,.2f}</span><br>"
+                    f"<span style='font-size:11px; color:#666;'>Margem {item.get('margem_ml_premium', 0)}%</span>",
+                    unsafe_allow_html=True,
+                )
             with r_cols[3]:
-                st.markdown(f"<span style='color:#B45309; font-weight:700;'>R$ {float(item.get('preco_ml_classico', 0) or 0):,.2f}</span><br><span style='font-size:11px; color:#666;'>Margem {item.get('margem_ml_classico', 0)}%</span>", unsafe_allow_html=True)
+                st.markdown(
+                    f"<span style='color:#B45309; font-weight:700;'>R$ {float(item.get('preco_ml_classico', 0) or 0):,.2f}</span><br>"
+                    f"<span style='font-size:11px; color:#666;'>Margem {item.get('margem_ml_classico', 0)}%</span>",
+                    unsafe_allow_html=True,
+                )
             with r_cols[4]:
-                st.markdown(f"<span style='color:#EA580C; font-weight:700;'>R$ {float(item.get('preco_shopee', 0) or 0):,.2f}</span><br><span style='font-size:11px; color:#666;'>Margem {item.get('margem_shopee', 0)}%</span>", unsafe_allow_html=True)
+                st.markdown(
+                    f"<span style='color:#EA580C; font-weight:700;'>R$ {float(item.get('preco_shopee', 0) or 0):,.2f}</span><br>"
+                    f"<span style='font-size:11px; color:#666;'>Margem {item.get('margem_shopee', 0)}%</span>",
+                    unsafe_allow_html=True,
+                )
             with r_cols[5]:
-                st.markdown(f"<span style='color:#E11D48; font-weight:700;'>R$ {float(item.get('preco_tiktok', 0) or 0):,.2f}</span><br><span style='font-size:11px; color:#666;'>Margem {item.get('margem_tiktok', 0)}%</span>", unsafe_allow_html=True)
+                st.markdown(
+                    f"<span style='color:#E11D48; font-weight:700;'>R$ {float(item.get('preco_tiktok', 0) or 0):,.2f}</span><br>"
+                    f"<span style='font-size:11px; color:#666;'>Margem {item.get('margem_tiktok', 0)}%</span>",
+                    unsafe_allow_html=True,
+                )
             with r_cols[6]:
-                st.markdown(f"<span style='color:#111111; font-weight:700;'>R$ {float(item.get('preco_shein', 0) or 0):,.2f}</span><br><span style='font-size:11px; color:#666;'>Margem {item.get('margem_shein', 0)}%</span>", unsafe_allow_html=True)
+                st.markdown(
+                    f"<span style='color:#0284C7; font-weight:700;'>R$ {float(item.get('preco_amazon', 0) or 0):,.2f}</span><br>"
+                    f"<span style='font-size:11px; color:#666;'>Margem {item.get('margem_amazon', 0)}%</span>",
+                    unsafe_allow_html=True,
+                )
             with r_cols[7]:
-                st.markdown(f"<span style='color:#0284C7; font-weight:700;'>R$ {float(item.get('preco_amazon', 0) or 0):,.2f}</span><br><span style='font-size:11px; color:#666;'>Margem {item.get('margem_amazon', 0)}%</span>", unsafe_allow_html=True)
-            with r_cols[8]:
                 ac1, ac2 = st.columns(2)
                 if ac1.button("✏️", key=f"edit_{item.get('id')}_{idx}", help="Carregar no formulário"):
                     try:
