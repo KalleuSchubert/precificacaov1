@@ -344,10 +344,10 @@ def get_gsheet_worksheet():
             ws = sh.worksheet("Simulacoes")
         except gspread.WorksheetNotFound:
             ws = sh.add_worksheet(title="Simulacoes", rows="1000", cols=str(len(SHEET_COLUMNS)))
-            ws.append_row(SHEET_COLUMNS, value_input_option="USER_ENTERED")
+            ws.append_row(SHEET_COLUMNS, value_input_option="RAW")
 
         if not ws.row_values(1):
-            ws.append_row(SHEET_COLUMNS, value_input_option="USER_ENTERED")
+            ws.append_row(SHEET_COLUMNS, value_input_option="RAW")
         return ws, None
     except Exception as e:
         return None, str(e)
@@ -357,7 +357,7 @@ def load_history():
     ws, err = get_gsheet_worksheet()
     if ws is not None:
         try:
-            return ws.get_all_records()
+            return ws.get_all_records(value_render_option="UNFORMATTED_VALUE")
         except Exception as e:
             st.error(f"Erro ao ler histórico do Google Sheets: {e}")
     elif err:
@@ -378,7 +378,7 @@ def save_or_update_simulation_in_cloud(row_dict, replace_id: str = "") -> tuple[
             header = ws.row_values(1)
             if not header:
                 header = list(SHEET_COLUMNS)
-                ws.append_row(header, value_input_option="USER_ENTERED")
+                ws.append_row(header, value_input_option="RAW")
             else:
                 updated_header = False
                 for col in SHEET_COLUMNS:
@@ -386,12 +386,12 @@ def save_or_update_simulation_in_cloud(row_dict, replace_id: str = "") -> tuple[
                         header.append(col)
                         updated_header = True
                 if updated_header:
-                    ws.update("A1", [header], value_input_option="USER_ENTERED")
+                    ws.update("A1", [header], value_input_option="RAW")
 
             row_values = _prepare_row_values(row_dict, header)
             if replace_id:
                 id_col_idx = header.index("id") + 1 if "id" in header else 1
-                all_rows = ws.get_all_values()
+                all_rows = ws.get_all_values(value_render_option="UNFORMATTED_VALUE")
                 target_row_num = None
                 for row_idx in range(2, len(all_rows) + 1):
                     current_vals = all_rows[row_idx - 1]
@@ -400,10 +400,10 @@ def save_or_update_simulation_in_cloud(row_dict, replace_id: str = "") -> tuple[
                         target_row_num = row_idx
                         break
                 if target_row_num is not None:
-                    ws.update(f"A{target_row_num}", [row_values], value_input_option="USER_ENTERED")
+                    ws.update(f"A{target_row_num}", [row_values], value_input_option="RAW")
                     return True, None
 
-            ws.append_row(row_values, value_input_option="USER_ENTERED")
+            ws.append_row(row_values, value_input_option="RAW")
             return True, None
         except Exception as e:
             return False, str(e)
@@ -416,10 +416,10 @@ def overwrite_all_history_in_cloud(records):
     if ws is not None:
         try:
             ws.clear()
-            ws.append_row(SHEET_COLUMNS, value_input_option="USER_ENTERED")
+            ws.append_row(SHEET_COLUMNS, value_input_option="RAW")
             if records:
                 rows = [_prepare_row_values(r, SHEET_COLUMNS) for r in records]
-                ws.append_rows(rows, value_input_option="USER_ENTERED")
+                ws.append_rows(rows, value_input_option="RAW")
         except Exception as e:
             st.error(f"Erro ao atualizar planilha no Google Sheets: {e}")
     elif err:
@@ -1211,7 +1211,7 @@ with st.container(border=True):
     with h_top3:
         ordem_hist = st.selectbox("Ordenar", ["Mais recentes", "Mais antigos", "Maior custo", "Menor custo"], label_visibility="collapsed")
 
-    tb1, tb2, tb3, tb4, tb5 = st.columns(5)
+    tb1, tb2, tb3, tb4 = st.columns(4)
     with tb1:
         st.download_button(
             "📤 Exportar Backup",
@@ -1221,17 +1221,6 @@ with st.container(border=True):
             use_container_width=True,
         )
     with tb2:
-        uploaded_backup = st.file_uploader("📥 Importar Backup", type=["json"], label_visibility="collapsed")
-        if uploaded_backup is not None:
-            try:
-                imported = json.load(uploaded_backup)
-                if isinstance(imported, list):
-                    overwrite_all_history_in_cloud(imported)
-                    st.success("Backup restaurado com sucesso!")
-                    st.rerun()
-            except Exception as e:
-                st.error(f"Arquivo inválido: {e}")
-    with tb3:
         with st.popover("🟠 Atualizar imposto em massa", use_container_width=True):
             novo_imp_massa = st.number_input("Novo Imposto (%)", value=4.0, min_value=0.0, max_value=100.0, step=0.5)
             if st.button("Aplicar em todos", key="btn_imp_massa"):
@@ -1240,7 +1229,7 @@ with st.container(border=True):
                 overwrite_all_history_in_cloud(history)
                 st.success("Imposto atualizado!")
                 st.rerun()
-    with tb4:
+    with tb3:
         with st.popover("🟣 Atualizar margem em massa", use_container_width=True):
             nova_margem_massa = st.number_input("Nova Margem (%)", value=20.0, min_value=0.0, max_value=95.0, step=1.0)
             if st.button("Aplicar em todos", key="btn_mrg_massa"):
@@ -1249,7 +1238,7 @@ with st.container(border=True):
                 overwrite_all_history_in_cloud(history)
                 st.success("Margem atualizada!")
                 st.rerun()
-    with tb5:
+    with tb4:
         st.download_button(
             "📗 Exportar para Excel",
             data=generate_excel_bytes(history),
