@@ -144,7 +144,7 @@ LIGHT_MODE_CSS = """
 st.markdown(LIGHT_MODE_CSS, unsafe_allow_html=True)
 
 # ==============================================================================
-# UTILITÁRIOS NUMÉRICOS SEGUROS
+# UTILITÁRIOS NUMÉRICOS E FORMATAÇÃO BR
 # ==============================================================================
 def to_float_safe(val, default: float = 0.0) -> float:
     if val is None or val == "":
@@ -152,18 +152,37 @@ def to_float_safe(val, default: float = 0.0) -> float:
     if isinstance(val, bool):
         return 1.0 if val else 0.0
     if isinstance(val, (int, float)):
+        if pd.isna(val):
+            return default
         return float(val)
     s = str(val).strip().replace("R$", "").replace("%", "").replace(" ", "")
     if not s:
         return default
     if "," in s and "." in s:
-        s = s.replace(".", "").replace(",", ".")
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
     elif "," in s:
         s = s.replace(",", ".")
     try:
-        return float(s)
+        parsed = float(s)
+        return default if pd.isna(parsed) else parsed
     except ValueError:
         return default
+
+
+def fmt_brl(val, prefix: str = "R$ ") -> str:
+    num = to_float_safe(val, 0.0)
+    sign = "-" if num < 0 else ""
+    abs_val = abs(num)
+    formatted = f"{abs_val:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{sign}{prefix}{formatted}"
+
+
+def fmt_pct(val, decimals: int = 1) -> str:
+    num = to_float_safe(val, 0.0)
+    return f"{num:.{decimals}f}".replace(".", ",") + "%"
 
 
 def is_truthy(val) -> bool:
@@ -732,9 +751,9 @@ with st.container(border=True):
     custo_total_item = custo_base + custo_embalagem
     imposto_efetivo = imposto_pct * (1.0 + adicional_imp_pct / 100.0)
     st.caption(
-        f"Custo unitário (produto + embalagem): **R$ {custo_total_item:,.2f}** &nbsp;|&nbsp; "
-        f"Imposto efetivo: **{imposto_efetivo:.2f}%** "
-        f"({imposto_pct:.1f}% × (1 + {adicional_imp_pct:.1f}% de base adicional))."
+        f"Custo unitário (produto + embalagem): **{fmt_brl(custo_total_item)}** &nbsp;|&nbsp; "
+        f"Imposto efetivo: **{fmt_pct(imposto_efetivo, 2)}** "
+        f"({fmt_pct(imposto_pct, 1)} × (1 + {fmt_pct(adicional_imp_pct, 1)} de base adicional))."
     )
 
 # ==============================================================================
@@ -810,7 +829,7 @@ with st.expander("🔽 Regras dos marketplaces", expanded=False):
                         min_value=0.0, step=0.10, format="%.2f", key="ml_full_mensal",
                     )
                 custo_total_full = ml_full_transporte + ml_full_mensal
-                st.caption(f"Custo total do FULL considerado por unidade: **R$ {custo_total_full:,.2f}**")
+                st.caption(f"Custo total do FULL considerado por unidade: **{fmt_brl(custo_total_full)}**")
             else:
                 ml_full_transporte = 0.0
                 ml_full_mensal = 0.0
@@ -928,84 +947,39 @@ for mk in MANUAL_KEYS:
 # ==============================================================================
 # CÁLCULOS DOS CANAIS
 # ==============================================================================
-manual_ml_prem_val = st.session_state.get("manual_ml_prem", 0.0)
-manual_ml_clas_val = st.session_state.get("manual_ml_clas", 0.0)
-manual_shopee_val = st.session_state.get("manual_shopee", 0.0)
-manual_tiktok_val = st.session_state.get("manual_tiktok", 0.0)
-manual_amazon_val = st.session_state.get("manual_amazon", 0.0)
+manual_ml_prem_val = to_float_safe(st.session_state.get("manual_ml_prem", 0.0))
+manual_ml_clas_val = to_float_safe(st.session_state.get("manual_ml_clas", 0.0))
+manual_shopee_val = to_float_safe(st.session_state.get("manual_shopee", 0.0))
+manual_tiktok_val = to_float_safe(st.session_state.get("manual_tiktok", 0.0))
+manual_amazon_val = to_float_safe(st.session_state.get("manual_amazon", 0.0))
 
 res_ml_prem = solve_channel_pricing(
-    custo_base,
-    custo_embalagem,
-    imposto_efetivo,
-    margem_obj,
-    ml_comissao_prem,
-    ml_ads,
-    ml_desc,
-    ml_afil,
-    0.0,
-    ml_taxa_fixa,
-    ml_frete,
+    custo_base, custo_embalagem, imposto_efetivo, margem_obj, ml_comissao_prem, ml_ads, ml_desc, ml_afil, 0.0,
+    ml_taxa_fixa, ml_frete,
     custos_extras_fixos=custo_total_full,
     preco_manual=manual_ml_prem_val if manual_ml_prem_val > 0 else None,
 )
 res_ml_clas = solve_channel_pricing(
-    custo_base,
-    custo_embalagem,
-    imposto_efetivo,
-    margem_obj,
-    ml_comissao_clas,
-    ml_ads,
-    ml_desc,
-    ml_afil,
-    0.0,
-    ml_taxa_fixa,
-    ml_frete,
+    custo_base, custo_embalagem, imposto_efetivo, margem_obj, ml_comissao_clas, ml_ads, ml_desc, ml_afil, 0.0,
+    ml_taxa_fixa, ml_frete,
     custos_extras_fixos=custo_total_full,
     preco_manual=manual_ml_clas_val if manual_ml_clas_val > 0 else None,
 )
 res_shopee = solve_channel_pricing(
-    custo_base,
-    custo_embalagem,
-    imposto_efetivo,
-    margem_obj,
-    sh_comissao,
-    sh_ads,
-    sh_desc,
-    sh_afil,
-    sh_antecipa + (2.5 if sh_eventos else 0.0),
-    sh_taxa_fixa,
-    0.0,
+    custo_base, custo_embalagem, imposto_efetivo, margem_obj, sh_comissao, sh_ads, sh_desc, sh_afil,
+    sh_antecipa + (2.5 if sh_eventos else 0.0), sh_taxa_fixa, 0.0,
     preco_manual=manual_shopee_val if manual_shopee_val > 0 else None,
     teto_comissao=sh_teto,
 )
 res_tiktok = solve_channel_pricing(
-    custo_base,
-    custo_embalagem,
-    imposto_efetivo,
-    margem_obj,
-    tt_com_man if tt_usar_manual else 6.0,
-    tt_ads,
-    tt_desc,
-    tt_afil,
-    0.0,
-    tt_fix_man if tt_usar_manual else 6.0,
-    0.0,
+    custo_base, custo_embalagem, imposto_efetivo, margem_obj, tt_com_man if tt_usar_manual else 6.0,
+    tt_ads, tt_desc, tt_afil, 0.0, tt_fix_man if tt_usar_manual else 6.0, 0.0,
     preco_manual=manual_tiktok_val if manual_tiktok_val > 0 else None,
     is_tiktok=not tt_usar_manual,
 )
 res_amazon = solve_channel_pricing(
-    custo_base,
-    custo_embalagem,
-    imposto_efetivo,
-    margem_obj,
-    amz_comissao_base,
-    amz_ads,
-    amz_desc,
-    0.0,
-    (2.5 if amz_mais_vantagens else 0.0) + (1.5 if amz_vantagens else 0.0),
-    0.0,
-    amz_frete,
+    custo_base, custo_embalagem, imposto_efetivo, margem_obj, amz_comissao_base, amz_ads, amz_desc, 0.0,
+    (2.5 if amz_mais_vantagens else 0.0) + (1.5 if amz_vantagens else 0.0), 0.0, amz_frete,
     preco_manual=manual_amazon_val if manual_amazon_val > 0 else None,
     minimo_comissao=1.00,
 )
@@ -1048,24 +1022,24 @@ if valid_cards:
         st.markdown("#### 🏆 Comparativo Rápido entre Canais")
         k1, k2, k3 = st.columns(3)
         with k1:
-            delta_txt = f"+R$ {diff_segundo:,.2f} vs. 2º lugar" if len(sorted_by_profit) > 1 else None
+            delta_txt = f"+{fmt_brl(diff_segundo)} vs. 2º lugar" if len(sorted_by_profit) > 1 else None
             st.metric(
                 label="Maior Lucro Líquido / Unid.",
-                value=f"{best_profit_card[0]} — R$ {best_profit_card[2]['lucro']:,.2f}",
+                value=f"{best_profit_card[0]} — {fmt_brl(best_profit_card[2]['lucro'])}",
                 delta=delta_txt,
             )
         with k2:
             st.metric(
                 label="Margem no Canal Líder",
-                value=f"{best_profit_card[2]['margem']:.1f}%",
-                delta=f"Preço: R$ {best_profit_card[2]['preco_venda']:,.2f}",
+                value=fmt_pct(best_profit_card[2]["margem"], 1),
+                delta=f"Preço: {fmt_brl(best_profit_card[2]['preco_venda'])}",
                 delta_color="off",
             )
         with k3:
             if best_be_card:
                 st.metric(
                     label="Menor Break-Even",
-                    value=f"{best_be_card[0]} — R$ {best_be_card[2]['break_even']:,.2f}",
+                    value=f"{best_be_card[0]} — {fmt_brl(best_be_card[2]['break_even'])}",
                     delta="Ponto de lucro R$ 0,00",
                     delta_color="off",
                 )
@@ -1081,11 +1055,11 @@ def render_result_card(col, badge_title, res, manual_key, is_ml_card: bool):
                 st.error("⚠️ Soma das taxas + margem ultrapassa 100%.")
                 return
 
-            manual_val = st.session_state.get(manual_key, 0.0)
+            manual_val = to_float_safe(st.session_state.get(manual_key, 0.0))
             modo_texto = "✏️ Preço Manual Ativo" if manual_val > 0 else "🎯 Preço Calculado pela Margem"
             st.markdown(f"<div style='font-size:12px; color:#555;'>{modo_texto}</div>", unsafe_allow_html=True)
             st.markdown(
-                f"<div style='font-size:30px; font-weight:800; color:#111; margin: 2px 0 8px 0;'>R$ {res['preco_venda']:,.2f}</div>",
+                f"<div style='font-size:30px; font-weight:800; color:#111; margin: 2px 0 8px 0;'>{fmt_brl(res['preco_venda'])}</div>",
                 unsafe_allow_html=True,
             )
 
@@ -1093,8 +1067,8 @@ def render_result_card(col, badge_title, res, manual_key, is_ml_card: bool):
 
             lucro_class = "badge-lucro-pos" if res["lucro"] >= 0 else "badge-lucro-neg"
             st.markdown(
-                f"<span class='{lucro_class}'>📈 Lucro: R$ {res['lucro']:,.2f}</span> &nbsp; "
-                f"<span class='badge-margem'>% Margem: {res['margem']:.1f}%</span>",
+                f"<span class='{lucro_class}'>📈 Lucro: {fmt_brl(res['lucro'])}</span> &nbsp; "
+                f"<span class='badge-margem'>% Margem: {fmt_pct(res['margem'], 1)}</span>",
                 unsafe_allow_html=True,
             )
             if res.get("break_even", 0.0) > 0:
@@ -1102,38 +1076,38 @@ def render_result_card(col, badge_title, res, manual_key, is_ml_card: bool):
                 be_color = "#C81E1E" if abaixo_be else "#555555"
                 st.markdown(
                     f"<div style='font-size:12px; color:{be_color}; margin-top:6px;'>"
-                    f"⚖️ Break-even (lucro R$ 0,00): <strong>R$ {res['break_even']:,.2f}</strong>"
+                    f"⚖️ Break-even (lucro R$ 0,00): <strong>{fmt_brl(res['break_even'])}</strong>"
                     f"{' — Abaixo do ponto de equilíbrio!' if abaixo_be else ''}</div>",
                     unsafe_allow_html=True,
                 )
             st.divider()
 
             detalhes = [
-                ("Custo do Produto", f"R$ {custo_base:,.2f}"),
+                ("Custo do Produto", fmt_brl(custo_base)),
             ]
             if custo_embalagem > 0:
-                detalhes.append(("Embalagem / Insumo", f"-R$ {custo_embalagem:,.2f}"))
+                detalhes.append(("Embalagem / Insumo", fmt_brl(-custo_embalagem)))
             detalhes.extend(
                 [
-                    (f"Imposto ({imposto_efetivo:.1f}%)", f"-R$ {res['imposto']:,.2f}"),
-                    ("Comissão Marketplace", f"-R$ {res['comissao']:,.2f}"),
+                    (f"Imposto ({fmt_pct(imposto_efetivo, 1)})", fmt_brl(-res["imposto"])),
+                    ("Comissão Marketplace", fmt_brl(-res["comissao"])),
                 ]
             )
             if res["taxa_fixa"] > 0:
-                detalhes.append(("Taxa Fixa por Item", f"-R$ {res['taxa_fixa']:,.2f}"))
+                detalhes.append(("Taxa Fixa por Item", fmt_brl(-res["taxa_fixa"])))
             if res["frete"] > 0:
-                detalhes.append(("Frete / Logística", f"-R$ {res['frete']:,.2f}"))
+                detalhes.append(("Frete / Logística", fmt_brl(-res["frete"])))
             if is_ml_card and ml_full_ativo:
                 if ml_full_transporte > 0:
-                    detalhes.append(("Full — Transporte Envio", f"-R$ {ml_full_transporte:,.2f}"))
+                    detalhes.append(("Full — Transporte Envio", fmt_brl(-ml_full_transporte)))
                 if ml_full_mensal > 0:
-                    detalhes.append(("Full — Custos Mensais/Armaz.", f"-R$ {ml_full_mensal:,.2f}"))
+                    detalhes.append(("Full — Custos Mensais/Armaz.", fmt_brl(-ml_full_mensal)))
             if res["ads"] > 0:
-                detalhes.append(("Marketing / Ads", f"-R$ {res['ads']:,.2f}"))
+                detalhes.append(("Marketing / Ads", fmt_brl(-res["ads"])))
             if res["afiliados"] > 0:
-                detalhes.append(("Afiliados", f"-R$ {res['afiliados']:,.2f}"))
+                detalhes.append(("Afiliados", fmt_brl(-res["afiliados"])))
             if res["outras_taxas"] > 0:
-                detalhes.append(("Outras Taxas / Parcel.", f"-R$ {res['outras_taxas']:,.2f}"))
+                detalhes.append(("Outras Taxas / Parcel.", fmt_brl(-res["outras_taxas"])))
 
             for label, val in detalhes:
                 r_c1, r_c2 = st.columns([2, 1])
@@ -1318,29 +1292,29 @@ with st.container(border=True):
                     unsafe_allow_html=True,
                 )
             with r_cols[1]:
-                st.markdown(f"R$ {custo_item_hist:,.2f}")
+                st.markdown(fmt_brl(custo_item_hist))
             with r_cols[2]:
                 st.markdown(
-                    f"<span style='color:#0F7B3E; font-weight:700;'>R$ {to_float_safe(item.get('preco_ml_premium')):,.2f}</span><br>"
-                    f"<span style='font-size:11px; color:#666;'>Margem {to_float_safe(item.get('margem_ml_premium')):.1f}%</span>",
+                    f"<span style='color:#0F7B3E; font-weight:700;'>{fmt_brl(item.get('preco_ml_premium'))}</span><br>"
+                    f"<span style='font-size:11px; color:#666;'>Margem {fmt_pct(item.get('margem_ml_premium'), 1)}</span>",
                     unsafe_allow_html=True,
                 )
             with r_cols[3]:
                 st.markdown(
-                    f"<span style='color:#EA580C; font-weight:700;'>R$ {to_float_safe(item.get('preco_shopee')):,.2f}</span><br>"
-                    f"<span style='font-size:11px; color:#666;'>Margem {to_float_safe(item.get('margem_shopee')):.1f}%</span>",
+                    f"<span style='color:#EA580C; font-weight:700;'>{fmt_brl(item.get('preco_shopee'))}</span><br>"
+                    f"<span style='font-size:11px; color:#666;'>Margem {fmt_pct(item.get('margem_shopee'), 1)}</span>",
                     unsafe_allow_html=True,
                 )
             with r_cols[4]:
                 st.markdown(
-                    f"<span style='color:#E11D48; font-weight:700;'>R$ {to_float_safe(item.get('preco_tiktok')):,.2f}</span><br>"
-                    f"<span style='font-size:11px; color:#666;'>Margem {to_float_safe(item.get('margem_tiktok')):.1f}%</span>",
+                    f"<span style='color:#E11D48; font-weight:700;'>{fmt_brl(item.get('preco_tiktok'))}</span><br>"
+                    f"<span style='font-size:11px; color:#666;'>Margem {fmt_pct(item.get('margem_tiktok'), 1)}</span>",
                     unsafe_allow_html=True,
                 )
             with r_cols[5]:
                 st.markdown(
-                    f"<span style='color:#0284C7; font-weight:700;'>R$ {to_float_safe(item.get('preco_amazon')):,.2f}</span><br>"
-                    f"<span style='font-size:11px; color:#666;'>Margem {to_float_safe(item.get('margem_amazon')):.1f}%</span>",
+                    f"<span style='color:#0284C7; font-weight:700;'>{fmt_brl(item.get('preco_amazon'))}</span><br>"
+                    f"<span style='font-size:11px; color:#666;'>Margem {fmt_pct(item.get('margem_amazon'), 1)}</span>",
                     unsafe_allow_html=True,
                 )
             with r_cols[6]:
